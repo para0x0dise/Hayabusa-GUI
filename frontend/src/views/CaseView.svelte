@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { call } from '../lib/api';
-  import { app, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
+  import { app, go, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtBytes, fmtDur, fmtEta, jsonOr } from '../lib/format';
   import PathPicker from '../components/PathPicker.svelte';
   import RulesPrompt from '../components/RulesPrompt.svelte';
+  import EvidenceUpload from '../components/EvidenceUpload.svelte';
 
   // New case: the name becomes the folder name (<location>\<name>.case); the location is remembered.
   let newName = $state('');
@@ -20,6 +21,10 @@
     if (d && !caseRoot && !rootTouched) caseRoot = d;
   });
   let rootTouched = $state(false);
+  // evidence can be sent from this browser (server installations)
+  const uploads = $derived(!!app.status?.platform?.uploads);
+  let uploading = $state(false);
+  let uploader: EvidenceUpload | undefined = $state();
   const newDir = $derived.by(() => {
     const root = caseRoot.trim();
     if (!root || !folderName) return '';
@@ -158,6 +163,7 @@
       // as the case is open (the case has its own page): the evidence is handed over, or it would be lost with the form
       app.startWith = inputs.length ? $state.snapshot(inputs) : null;
       await refreshStatus();
+      if (app.startWith) go('case'); // this window may have been on another page when the last case was closed elsewhere
       toast(`Case created: ${created}`, 'ok');
       newName = '';
     } catch (e) {
@@ -288,6 +294,8 @@
           </div>
           <div class="nstep">
             <span class="nlbl">3. Evidence <span class="mut">(optional now; you can add more later)</span></span>
+            {#if uploads}<EvidenceUpload onpick={addInputs} bind:busy={uploading} />
+              <div class="small mut">Already on the server:</div>{/if}
             <div class="row">
               <PathPicker label="Add evidence folder…" directory onpick={addInputs} help="The folder with the .evtx files; its subfolders are searched too" />
               <PathPicker label="Add .evtx files…" compact directory={false} multiple extensions={['evtx']} onpick={addInputs} help="Add individual .evtx files" />
@@ -300,7 +308,7 @@
             <div class="banner err small">The case folder would be inside the evidence folder <span class="mono">{evidenceAroundCase}</span>. Hayabusa searches evidence folders with all their subfolders, so it would also read the case's own files. Save the case somewhere else, e.g. next to the evidence folder.</div>
           {/if}
           <div class="row">
-            <button class="btn primary" disabled={!newDir || !!evidenceAroundCase} onclick={createCase}
+            <button class="btn primary" disabled={!newDir || !!evidenceAroundCase || uploading} onclick={createCase}
               title={inputs.length ? 'Create the case, then choose the rules and analyse the evidence' : 'Create the case; add evidence on the next screen'}>
               {inputs.length ? 'Create case and analyse…' : 'Create case'}
             </button>
@@ -332,7 +340,7 @@
       <div class="row">
         <h2 class="grow">{st.case.manifest.name}</h2>
         <span class="mono small mut">{st.case.dir}</span>
-        <button class="btn small" onclick={closeCase} disabled={prog?.running}>Close case</button>
+        <button class="btn small" onclick={closeCase} disabled={prog?.running || uploading}>Close case</button>
       </div>
       {#if overview?.counts}
         <div class="cards" style="margin-top:10px">
@@ -363,9 +371,11 @@
       {/if}
     </div>
 
-    <div class="panel drop" class:over={dragOver} role="region" aria-label="Add evidence" ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={(e) => { e.preventDefault(); dragOver = false; toast('Browsers do not give web pages the location of dropped files: use the pickers (or type the path).', 'info'); }}>
+    <div class="panel drop" class:over={dragOver} role="region" aria-label="Add evidence" ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={(e) => { e.preventDefault(); dragOver = false; if (uploads) uploader?.drop(e); else toast('Browsers do not give web pages the location of dropped files: use the pickers (or type the path).', 'info'); }}>
       <h2>Add evidence</h2>
       <p class="mut small">Folders are searched recursively for .evtx files. Files are opened read-only and hashed (SHA-256) before analysis.</p>
+      {#if uploads}<EvidenceUpload bind:this={uploader} onpick={addInputs} bind:busy={uploading} />
+        <div class="small mut" style="margin:8px 0 4px">Already on the server:</div>{/if}
       <div class="row">
         <PathPicker label="Add folder…" directory onpick={addInputs} help="Add a folder; all .evtx files in it and its subfolders are analysed" />
         <PathPicker label="Add .evtx files…" directory={false} multiple extensions={['evtx']} onpick={addInputs} help="Add individual .evtx files" />
@@ -398,7 +408,7 @@
         <div class="banner err" style="margin-top:10px" role="alert">Hayabusa is not available: {st.hayabusa_error}. No analysis can start until it is; Search, marking, the Hayabusa Timeline and exports of this case still work.</div>
       {/if}
       <div class="row" style="margin-top:10px">
-        <button class="btn primary" disabled={!inputs.length || prog?.running || !st.hayabusa} onclick={start} title={st.hayabusa ? 'Hash the inputs, run Hayabusa and build the index' : 'Hayabusa is not available (see the message above)'}>Start analysis</button>
+        <button class="btn primary" disabled={!inputs.length || prog?.running || uploading || !st.hayabusa} onclick={start} title={st.hayabusa ? 'Hash the inputs, run Hayabusa and build the index' : 'Hayabusa is not available (see the message above)'}>Start analysis</button>
       </div>
     </div>
 

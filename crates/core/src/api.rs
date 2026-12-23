@@ -37,6 +37,8 @@ pub struct AppState {
     pub server_info: RwLock<Value>,
     /// set by the launcher: restart elevated (live collection of the Security log needs administrator rights)
     pub elevate: Mutex<Option<Box<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>>,
+    /// evidence sent by the browser (server installations only)
+    pub uploads: crate::upload::Uploads,
 }
 
 /// The `rules` folder that ships next to the executable (dist\rules). Developers running from
@@ -85,6 +87,7 @@ impl AppState {
             case: RwLock::new(None), progress: Arc::new(Mutex::new(Progress::default())), dist: RwLock::new(dist), dist_error: RwLock::new(err), settings_dir, mode: mode.into(), rules_root,
             intel: Arc::new(Mutex::new(crate::intel::IntelProgress::default())), intel_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), intel_after_ingest: Mutex::new(Vec::new()),
             bus: Arc::new(crate::events::EventBus::default()), marks_cache: Mutex::new(None), quit: Mutex::new(None), server_info: RwLock::new(Value::Null), elevate: Mutex::new(None),
+            uploads: crate::upload::Uploads::from_env(),
         }
     }
     fn case(&self) -> Result<Arc<Case>> {
@@ -152,10 +155,13 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 "intel": intel,
                 "discover": case.as_ref().map(|c| json!({"ready": c.discover.read().is_some(), "state": &*c.discover_state.lock()})),
                 "server": st.server_info.read().clone(),
-                "platform": {"os": std::env::consts::OS, "sep": std::path::MAIN_SEPARATOR_STR, "cases_root": std::env::var("HAYABUSA_GUI_CASES").ok()},
+                "platform": {"os": std::env::consts::OS, "sep": std::path::MAIN_SEPARATOR_STR, "cases_root": std::env::var("HAYABUSA_GUI_CASES").ok(), "uploads": st.uploads.root().map(|p| p.to_string_lossy().into_owned())},
             }))
         }
         "progress" => Ok(json!(st.progress.lock().clone())),
+        "upload.begin" => st.uploads.begin(params.get("label").and_then(Value::as_str).unwrap_or(""), oi(params, "bytes").unwrap_or(0).max(0) as u64),
+        "upload.finish" => st.uploads.finish(s(params, "id")?),
+        "upload.discard" => st.uploads.discard(s(params, "id")?),
         "case.create" => {
             ensure_idle(st)?;
             let dir = PathBuf::from(s(params, "dir")?);

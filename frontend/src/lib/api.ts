@@ -29,7 +29,7 @@ const READ_ONLY = new Set([
   'discover.get', 'discover.get_many', 'discover.surrounding', 'inv.list', 'inv.timeline', 'inv.export', 'ui.get', 'app.info', 'case.import_report',
 ]);
 /** Changes that do not alter what the data pages show (no need to drop their cached answers). */
-const KEEPS_CACHE = new Set(['ui.set', 'ui.save_default', 'views.save', 'views.delete', 'rules.remember_dirs', 'discover.export', 'export']);
+const KEEPS_CACHE = new Set(['ui.set', 'ui.save_default', 'views.save', 'views.delete', 'rules.remember_dirs', 'discover.export', 'export', 'upload.begin', 'upload.finish', 'upload.discard']);
 
 /**
  * Page cache. The backend answers one database request at a time, so switching quickly between pages used
@@ -82,7 +82,7 @@ export const net = { online: true, listeners: new Set<(online: boolean) => void>
  * never signs itself in again (that is the security model); the app shows how to get a new signed-in tab.
  */
 export const session = { ended: false, listeners: new Set<() => void>() };
-function sessionEnded() {
+export function sessionEnded() {
   if (session.ended) return;
   session.ended = true;
   for (const l of session.listeners) l();

@@ -30,6 +30,7 @@ pub mod search;
 pub mod sigma;
 pub mod store;
 pub mod uistate;
+pub mod upload;
 pub mod util;
 pub mod winnet;
 

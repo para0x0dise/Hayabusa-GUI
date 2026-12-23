@@ -38,12 +38,24 @@ docker compose exec hayabusa-gui signin
 Open the link in your browser. It works once, for two minutes; the browser then stays signed in until the container
 restarts. Every person needs a link of their own. All signed-in browsers share one open case.
 
+## Add evidence
+
+* **From your browser**: under *Evidence*, choose **Upload .evtx files…** or **Upload a folder…**, or drop files and folders
+  there. Only `.evtx` files are sent, so extract archives first. Keep the page open until the upload is done. Every upload
+  gets a new folder in `/cases/uploads` and is added to the evidence list. Files that could not be uploaded are listed.
+* **On the server**: copy the files to `hayabusa-data/evidence` (better for very large collections), then choose the
+  folder under *Already on the server*.
+
+Browsers do not open the live log folder of Windows (`C:\Windows\System32\winevt\Logs`): copy the logs to another folder
+first. Hayabusa GUI never deletes a finished upload: remove folders you no longer need from `hayabusa-data/cases/uploads`
+on the server.
+
 ## Folders
 
 | On the server (default) | In Hayabusa GUI | What it is |
 |---|---|---|
 | `hayabusa-data/evidence` | `/evidence` | your `.evtx` files, mounted read-only |
-| `hayabusa-data/cases` | `/cases` | the case folders |
+| `hayabusa-data/cases` | `/cases` | the case folders, and `uploads` with the uploaded evidence |
 | `hayabusa-data/settings` | `/data` | settings, logs, the encrypted API keys and their key file |
 | `hayabusa-data/rules` | `/rules/custom` | your own Sigma rules, read-only |
 

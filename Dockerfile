@@ -43,6 +43,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint /usr/local/bin/signin && chmod 75
  && mkdir -p /data /cases /evidence /rules/custom && chown 1000:1000 /data /cases && chmod -R a+rX /rules /opt/hayabusa-gui
 ENV HAYABUSA_GUI_HOME=/data \
     HAYABUSA_GUI_CASES=/cases \
+    HAYABUSA_GUI_UPLOADS=/cases/uploads \
     HAYABUSA_GUI_ROOTS=/evidence:/cases:/rules \
     HAYABUSA_GUI_BIND=0.0.0.0 \
     HAYABUSA_GUI_CONTAINER=1 \

@@ -23,6 +23,7 @@ use axum::Router;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use soc_core::api::{dispatch, AppState};
+use soc_core::upload::EVTX_MAGIC;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::IntoFuture;
@@ -103,6 +104,8 @@ const READ_ONLY: &[&str] = &[
     "verify.event_links", "verify.parity", "search.fields", "search.field_stats", "search.explain", "search.histogram", "intel.status", "intel.list", "intel.get",
     "intel.settings_get", "discover.status", "discover.search", "discover.ids", "discover.field_stats", "discover.values", "discover.fields", "discover.validate",
     "discover.get", "discover.get_many", "discover.surrounding", "inv.list", "inv.timeline", "inv.export", "ui.get", "app.info", "case.import_report",
+    // these store files, but change nothing in the case
+    "upload.begin", "upload.finish", "upload.discard",
 ];
 /// Methods that announce their own, more precise events.
 const SELF_ANNOUNCING: &[&str] = &["inv.mark", "inv.mark_query", "inv.restore", "inv.manual_set", "inv.manual_delete", "inv.import", "ui.set", "ui.save_default", "app.quit"];
@@ -491,6 +494,72 @@ async fn download(State(sv): State<Arc<Server>>, AxPath(id): AxPath<String>, hea
     }
 }
 
+/// Deletes the temporary file of an upload that did not complete (cancelled, connection lost, server stopped).
+struct PartGuard(PathBuf);
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// One file of an upload batch (`upload.begin`): the request body is the file, written to disk as it arrives.
+async fn upload(State(sv): State<Arc<Server>>, AxPath((id, rel)): AxPath<(String, String)>, headers: HeaderMap, body: Body) -> Response<Body> {
+    if !sv.host_ok(&headers) {
+        return json_resp(StatusCode::MISDIRECTED_REQUEST, json!({"error": "wrong host"}));
+    }
+    if !sv.origin_ok(&headers) || !sv.token_ok(&headers) {
+        return unauthorized("missing or wrong session token");
+    }
+    let t0 = Instant::now();
+    match store_upload(&sv, &id, &rel, &headers, body).await {
+        Ok(n) => {
+            log::info!(target: "hayabusa_gui", "upload ok {n} bytes {} ms", t0.elapsed().as_millis());
+            json_resp(StatusCode::OK, json!({"bytes": n}))
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let code = msg.split(':').next().filter(|c| c.len() < 32 && !c.contains(' ')).unwrap_or("error").to_string();
+            log::info!(target: "hayabusa_gui", "upload error {} ms", t0.elapsed().as_millis());
+            json_resp(StatusCode::BAD_REQUEST, json!({"error": msg, "code": code}))
+        }
+    }
+}
+
+async fn store_upload(sv: &Arc<Server>, id: &str, rel: &str, headers: &HeaderMap, body: Body) -> Result<u64> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let size: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("the size of the file is missing"))?;
+    let up = &sv.st.uploads;
+    let (to, part) = up.target(id, rel)?;
+    up.check_space(size)?;
+    let file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await.map_err(|e| anyhow!("cannot store the file: {e}"))?;
+    let _guard = PartGuard(part.clone());
+    let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
+    let mut chunks = body.into_data_stream();
+    let (mut head, mut n) = (Vec::with_capacity(8), 0u64);
+    while let Some(c) = chunks.next().await {
+        let c = c.map_err(|_| anyhow!("interrupted: the connection ended before the file was complete"))?;
+        if head.len() < 8 {
+            head.extend(c.iter().take(8 - head.len()));
+            if !EVTX_MAGIC.starts_with(&head) {
+                return Err(anyhow!("not_evtx: this is not a Windows event log (.evtx) file"));
+            }
+        }
+        n += c.len() as u64;
+        out.write_all(&c).await.map_err(|e| anyhow!("cannot store the file: {e}"))?;
+    }
+    if head.len() < 8 {
+        return Err(anyhow!("not_evtx: this is not a Windows event log (.evtx) file"));
+    }
+    if n != size {
+        return Err(anyhow!("interrupted: {n} of {size} bytes arrived"));
+    }
+    out.flush().await.map_err(|e| anyhow!("cannot store the file: {e}"))?;
+    drop(out);
+    up.commit(id, &part, &to)?;
+    Ok(n)
+}
+
 /// A file as a stream of chunks (no extra dependency for tokio-util).
 fn tokio_util_compat_stream(f: tokio::fs::File) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> {
     use tokio::io::AsyncReadExt;
@@ -608,6 +677,7 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
         .route("/assets/{*path}", get(static_file))
         .route("/api/_events", get(events))
         .route("/api/{method}", post(api).fallback(|| async { json_resp(StatusCode::METHOD_NOT_ALLOWED, json!({"error": "use POST"})) }))
+        .route("/upload/{id}/{*path}", post(upload))
         .route("/dl/{id}", get(download))
         .route("/__control/{what}", post(control))
         .route("/{name}", get(root_file))

@@ -17,6 +17,7 @@ a different style and always labelled **analyst-view link**.
         ├─ POST /api/<method>  X-HG-Token header  ──▶  soc-core dispatcher ◀── fetch from every tab / window
         ├─ GET  /api/_events   live-update stream (changes from other windows, index ready, analysis done)
         ├─ GET  /dl/<id>       single-use download of an export
+        ├─ POST /upload/<batch>/<path>  one .evtx file, streamed to disk (server installations only)
         └─ POST /__control/*   launcher-only (secret header): hand-over, quit
  soc-server.exe: the same server without the launcher (CLI: serve / ingest / import / call) for scripts and tests
 
@@ -170,6 +171,10 @@ Bundle sizes: frontend JS 0.77 MB (0.24 MB gzip); Hayabusa GUI 35 MB including t
   (hand-over to a second start, quit) needs a secret from `instance.json` and refuses browsers. The log keeps method
   names and timings only; paths in warnings are replaced by `<path>`. A restarted server invalidates old tabs: they
   show "This tab is no longer signed in" and never sign themselves in again.
+* **Uploads** exist only where `HAYABUSA_GUI_UPLOADS` names a folder (the Docker image; not the Windows program). They
+  need the same token, host and origin as every API call. Each upload gets a new folder; names that could leave it,
+  other file types, files without the EVTX signature and uploads that would fill the drive are refused; nothing is
+  overwritten, and a finished upload is never changed or deleted by the program (`crates/core/src/upload.rs`).
 * EVTX content is treated as data: never executed, never written to disk outside the case folder, HTML
   exports escape every value.
 * Live collection exports with `wevtutil epl` into the case and analyses the copies.
