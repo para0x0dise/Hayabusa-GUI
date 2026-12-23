@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const HAYABUSA_EXE_SHA256: &str = "b73e41ca75f1f79348550242cd02a9d37207240cd72b1256549ee704969bf403";
+pub use crate::HAYABUSA_EXE_SHA256;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HayabusaDist {
@@ -48,7 +48,7 @@ fn read_rules_commit(rules: &Path) -> Option<String> {
     let head = std::fs::read_to_string(rules.join(".git").join("HEAD")).ok()?;
     let head = head.trim();
     if let Some(r) = head.strip_prefix("ref: ") {
-        let p = rules.join(".git").join(r.replace('/', "\\"));
+        let p = rules.join(".git").join(r);
         return std::fs::read_to_string(p).ok().map(|s| s.trim().to_string());
     }
     Some(head.to_string())
@@ -179,8 +179,8 @@ fn child_handle(c: &std::process::Child) -> usize {
     c.as_raw_handle() as usize
 }
 #[cfg(not(windows))]
-fn child_handle(_c: &std::process::Child) -> usize {
-    0
+fn child_handle(c: &std::process::Child) -> usize {
+    c.id() as usize
 }
 /// (bytes read, bytes written) by a process.
 #[cfg(windows)]
@@ -191,8 +191,10 @@ fn io_counters(h: usize) -> Option<(u64, u64)> {
     (ok != 0).then_some((c.ReadTransferCount, c.WriteTransferCount))
 }
 #[cfg(not(windows))]
-fn io_counters(_h: usize) -> Option<(u64, u64)> {
-    None
+fn io_counters(pid: usize) -> Option<(u64, u64)> {
+    let t = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+    let field = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().parse::<u64>().ok());
+    Some((field("rchar:")?, field("wchar:")?))
 }
 
 pub fn strip_ansi(s: &str) -> String {

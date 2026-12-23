@@ -251,15 +251,15 @@ struct FileJob {
 /// would read the case's own files (live-collected log copies would be analysed twice). Inputs inside the
 /// case (live collection) are fine.
 pub fn check_inputs(case_dir: &Path, inputs: &[String]) -> Result<()> {
-    let key = |p: &Path| util::norm_path(&std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())).trim_end_matches('\\').to_string();
+    let key = |p: &Path| PathBuf::from(util::norm_path(&std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())));
     let case_key = key(case_dir);
     for i in inputs {
         let pb = PathBuf::from(i);
         if !pb.is_dir() {
             continue;
         }
-        let k = key(&pb);
-        if case_key == k || case_key.starts_with(&format!("{k}\\")) {
+        // compared folder by folder: "evidence 2" is not inside "evidence"
+        if case_key.starts_with(key(&pb)) {
             anyhow::bail!(
                 "The case folder {} is inside the evidence folder {i}. Hayabusa searches evidence folders with all their subfolders, so it would also read the case's own files. Create the case outside the evidence folder (Close case, then New case) and add the folder there.",
                 case_dir.display()
@@ -558,7 +558,7 @@ fn ingest_inner(case: &Arc<Case>, dist: &HayabusaDist, req: &IngestRequest, p: &
                 )?;
             }
             if res.rule_parse_errors > 0 {
-                plog(&hb_p, format!("WARNING: Hayabusa could not parse {} rule file(s); those rules did not run. See {}\\logs", res.rule_parse_errors, work.display()));
+                plog(&hb_p, format!("WARNING: Hayabusa could not parse {} rule file(s); those rules did not run. See {}", res.rule_parse_errors, work.join("logs").display()));
             }
             if res.exit_code != 0 {
                 plog(&hb_p, format!("Hayabusa exited with code {} on {} (stderr: {})", res.exit_code, root.display(), res.stderr_tail.lines().last().unwrap_or("")));

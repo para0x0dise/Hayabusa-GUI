@@ -1,0 +1,16 @@
+# Only what the image is built from. Evidence and cases must never enter a build context.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates
+!frontend
+!rules
+!docker
+frontend/node_modules
+frontend/dist
+frontend/test-results
+rules/custom
+rules/downloaded
+**/*.evtx
+**/*.case

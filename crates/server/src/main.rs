@@ -1,6 +1,8 @@
 //! soc-server: the Hayabusa GUI web server without the launcher (development, tests, scripts), and a
 //! headless command line over the same core:
 //!   soc-server serve  [--port 0] [--hayabusa DIR] [--static DIR] [--case DIR] [--url-file FILE] [--idle-exit-min N]
+//!                     [--bind IP] [--public-url URL] [--instance-file FILE] [--signin-command TEXT]   (server installations)
+//!   soc-server signin | ping [--instance-file FILE]     (a new sign-in link of / a check on the server that runs)
 //!   soc-server ingest --case DIR [--name N] --input PATH [--input PATH ...] [--ioc FILE] [--rules DIR] [--host-from folder]
 //!   soc-server import --case DIR [--name N] --file PATH [--file PATH ...]      (Hayabusa CSV / JSON results)
 //!   soc-server ioc-gen --input FILE --out DIR
@@ -42,6 +44,11 @@ async fn main() -> Result<()> {
     let hb = arg(&args, "--hayabusa").map(PathBuf::from).unwrap_or_else(default_hayabusa_dir);
     match cmd {
         "serve" => serve(&args, hb).await,
+        "signin" => {
+            println!("{}", ask_server(&args, "open")?["url"].as_str().ok_or_else(|| anyhow!("no answer"))?);
+            Ok(())
+        }
+        "ping" => ask_server(&args, "ping").map(|_| ()),
         "ingest" => tokio::task::spawn_blocking(move || ingest_cli(&args, hb)).await?,
         "import" => tokio::task::spawn_blocking(move || import_cli(&args, hb)).await?,
         "ioc-gen" => {
@@ -71,6 +78,55 @@ async fn main() -> Result<()> {
         }
         other => Err(anyhow!("unknown command {other}")),
     }
+}
+
+/// An option from the command line, or from the environment (container installations).
+fn opt(args: &[String], name: &str, env: &str) -> Option<String> {
+    arg(args, name).or_else(|| std::env::var(env).ok()).filter(|v| !v.trim().is_empty())
+}
+
+/// Ask the running server (its port and control secret are in the instance file it wrote).
+fn ask_server(args: &[String], what: &str) -> Result<Value> {
+    use std::io::{Read, Write};
+    let f = opt(args, "--instance-file", "HAYABUSA_GUI_INSTANCE_FILE").ok_or_else(|| anyhow!("--instance-file required"))?;
+    let inst: Value = serde_json::from_slice(&std::fs::read(&f).map_err(|e| anyhow!("Hayabusa GUI is not running ({f}: {e})"))?)?;
+    let (port, secret) = (inst["port"].as_u64().unwrap_or(0) as u16, inst["control"].as_str().unwrap_or(""));
+    let limit = std::time::Duration::from_secs(5);
+    let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), limit)?;
+    s.set_read_timeout(Some(limit))?;
+    write!(s, "POST /__control/{what} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-HG-Control: {secret}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+    let mut t = String::new();
+    s.read_to_string(&mut t)?;
+    let (head, body) = t.split_once("\r\n\r\n").ok_or_else(|| anyhow!("unexpected answer"))?;
+    if head.split(' ').nth(1) != Some("200") {
+        return Err(anyhow!("refused: {}", head.lines().next().unwrap_or("")));
+    }
+    Ok(serde_json::from_str(body)?)
+}
+
+/// The instance file holds the control secret: only this account may read it.
+fn write_instance(path: &str, port: u16, secret: &str) -> Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let v = json!({"pid": std::process::id(), "port": port, "control": secret});
+    std::io::Write::write_all(&mut o.open(path).map_err(|e| anyhow!("write {path}: {e}"))?, v.to_string().as_bytes())?;
+    Ok(())
+}
+
+/// Ctrl+C or, under Docker and systemd, SIGTERM.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn open_or_create(st: &Arc<AppState>, case: &str, name: &str) -> Result<()> {
@@ -156,13 +212,33 @@ async fn serve(args: &[String], hb: PathBuf) -> Result<()> {
         None => Assets::None,
     };
     let idle_exit = arg(args, "--idle-exit-min").and_then(|m| m.parse::<u64>().ok()).filter(|m| *m > 0).map(|m| std::time::Duration::from_secs(m * 60));
-    let listener = soc_server::bind(port).await?;
+    let listener = match opt(args, "--bind", "HAYABUSA_GUI_BIND") {
+        Some(ip) => soc_server::bind_to(ip.trim().parse().map_err(|_| anyhow!("--bind needs an IP address, not {ip}"))?, port).await?,
+        None => soc_server::bind(port).await?,
+    };
     let url_file = arg(args, "--url-file");
-    let opts = Options { port, assets, idle_exit, control_secret: soc_server::random_hex(32) };
+    let control_secret = soc_server::random_hex(32);
+    if let Some(f) = opt(args, "--instance-file", "HAYABUSA_GUI_INSTANCE_FILE") {
+        write_instance(&f, listener.local_addr()?.port(), &control_secret)?;
+    }
+    let opts = Options {
+        port,
+        assets,
+        idle_exit,
+        control_secret,
+        public_url: opt(args, "--public-url", "HAYABUSA_GUI_PUBLIC_URL"),
+        signin_command: opt(args, "--signin-command", "HAYABUSA_GUI_SIGNIN_COMMAND"),
+    };
     soc_server::serve(st, opts, listener, move |sv| {
+        // stop cleanly: the case is closed, SQLite folds its journal back
+        let stop = sv.clone();
+        tokio::spawn(async move {
+            stop_requested().await;
+            stop.stop();
+        });
         let url = sv.launch_url("/");
         // only the port on stderr: the sign-in URL goes to stdout / the file for the test harness
-        eprintln!("soc-server listening on http://127.0.0.1:{}", sv.port);
+        eprintln!("soc-server listening on port {}", sv.port);
         println!("{url}");
         if let Some(f) = url_file {
             let _ = std::fs::write(f, format!("{url}\n{}\n", sv.port));

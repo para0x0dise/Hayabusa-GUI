@@ -27,8 +27,8 @@ use std::sync::Arc;
 pub const DEFAULT_RISKY: &[&str] = &["NL", "RU", "UA", "CN", "SG", "TH", "VN", "IR"];
 const DAY: i64 = 86_400_000_000;
 
-/// Settings kept in the analyst's profile (never in a case or an export). Keys are encrypted with Windows
-/// DPAPI for the current Windows account and stored as hex.
+/// Settings kept in the analyst's profile (never in a case or an export). Keys are encrypted
+/// (Windows: DPAPI for the current account; Linux: a key file of the server's account) and stored as hex.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IntelSettings {
@@ -80,7 +80,7 @@ pub fn settings_view(dir: &Path) -> Value {
         "has_abuse": !s.abuse_key.is_empty(), "abuse_hint": tail(&s.abuse_key),
         "vt_rpm": s.vt_rpm, "abuse_rpm": s.abuse_rpm, "risky_countries": s.risky_countries,
         "first_seen_days": s.first_seen_days, "first_seen_enabled": s.first_seen_enabled,
-        "storage": "Windows DPAPI, readable only by this Windows account on this computer; never written to a case or an export",
+        "storage": crate::winnet::KEY_STORAGE,
     })
 }
 

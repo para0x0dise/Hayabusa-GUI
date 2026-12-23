@@ -29,6 +29,8 @@
   const marked = $derived(Object.values(inv.marks).filter((m) => m.phase || m.verdict).length);
   const onTimeline = $derived(Object.values(inv.marks).filter((m) => m.on_timeline > 0).length + inv.manual.length);
   let quitting = $state(false);
+  /** Server installation (Docker): the command that prints a new sign-in link. There is no launcher, and Quit is the server's business. */
+  const signin = $derived((app.status?.server?.signin_command ?? '') as string);
   // a clock for "offline for more than a few seconds"
   let now = $state(Date.now());
   const offlineLong = $derived(!app.online && !app.sessionEnded && !quitting && app.offlineSince > 0 && now - app.offlineSince > 6000);
@@ -150,7 +152,7 @@
     {:else if ti?.running}
       <button class="chip online" style="cursor:pointer" title="Threat intelligence lookups are running: public IP addresses of this case are being sent to {ti.providers?.join(' and ')} (click for details)" onclick={() => go('intel')}>● Online: threat intel {ti.done ?? 0}/{ti.total ?? 0}</button>
     {:else}
-      <span class="chip offline hide-s" title="Hayabusa GUI runs on this computer only (127.0.0.1) and makes no network connections unless you start a threat-intelligence lookup.">● Local · offline</span>
+      <span class="chip offline hide-s" title="{signin ? 'Hayabusa GUI runs on your server' : 'Hayabusa GUI runs on this computer only (127.0.0.1)'} and makes no network connections unless you start a threat-intelligence lookup.">● {signin ? 'Server' : 'Local'} · offline</span>
     {/if}
     {#if hasCase}
       <div class="seg" role="group" aria-label="Undo and redo">
@@ -174,7 +176,7 @@
       {#if hasCase}<button class="btn small" onclick={() => openWindow(app.view)} title="Open this page in a separate browser window (stays in sync) [Ctrl+click a page]" aria-label="Open this page in a new window">⧉</button>{/if}
       <button class="btn small" onclick={() => (app.settings = true)} title="Settings: phases and colours, defaults, port" aria-label="Settings">⚙</button>
       <button class="btn small" onclick={() => (app.shortcuts = true)} title="Keyboard shortcuts [?]" aria-label="Keyboard shortcuts">⌨</button>
-      <button class="btn small danger" onclick={quit} disabled={quitting} title="Quit Hayabusa GUI (closes the case cleanly and stops the local server)" data-testid="btn-quit">Quit</button>
+      {#if !signin}<button class="btn small danger" onclick={quit} disabled={quitting} title="Quit Hayabusa GUI (closes the case cleanly and stops the local server)" data-testid="btn-quit">Quit</button>{/if}
     {/if}
   </header>
 
@@ -237,15 +239,17 @@
     <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="gone-h" data-testid="session-ended">
       <h2 id="gone-h">This tab is no longer signed in</h2>
       <p>Hayabusa GUI was restarted (or quit and started again). Each start signs in only the tabs it opens itself, so that other programs and web sites cannot reach your case data. Nothing was lost: your marks, timeline and view settings are saved.</p>
-      <p><b>To continue:</b> start Hayabusa GUI again (double-click <span class="mono">Hayabusa-GUI.exe</span>) or click its icon in the notification area. It opens a new signed-in tab. You can close this one.</p>
+      {#if signin}<p><b>To continue:</b> get a new sign-in link on the server and open it in this browser: <span class="mono">{signin}</span></p>
+      {:else}<p><b>To continue:</b> start Hayabusa GUI again (double-click <span class="mono">Hayabusa-GUI.exe</span>) or click its icon in the notification area. It opens a new signed-in tab. You can close this one.</p>{/if}
     </div>
   </div>
 {:else if offlineLong}
   <div class="modal-bg gone" role="presentation">
     <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="off-h" data-testid="server-offline">
       <h2 id="off-h">Hayabusa GUI is not running</h2>
-      <p>This tab lost its connection to Hayabusa GUI on this computer ({Math.round((now - app.offlineSince) / 1000)} s ago). It keeps trying and continues by itself when Hayabusa GUI is back.</p>
-      <p>If you quit it or it was closed: start Hayabusa GUI again. It opens a new signed-in tab, and this one can be closed.</p>
+      <p>This tab lost its connection to Hayabusa GUI {signin ? 'on the server' : 'on this computer'} ({Math.round((now - app.offlineSince) / 1000)} s ago). It keeps trying and continues by itself when Hayabusa GUI is back.</p>
+      {#if signin}<p>Check the connection to the server (an SSH tunnel may have closed) and that the container is running. After a restart of the container you need a new sign-in link: <span class="mono">{signin}</span></p>
+      {:else}<p>If you quit it or it was closed: start Hayabusa GUI again. It opens a new signed-in tab, and this one can be closed.</p>{/if}
       <p class="mut small">● reconnecting…</p>
     </div>
   </div>

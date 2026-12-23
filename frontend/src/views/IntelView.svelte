@@ -175,7 +175,7 @@
   {#if showSettings && settings}
     <div class="panel settings">
       <div class="banner small">
-        <b>Optional and off by default.</b> When you start a lookup, the <b>public</b> IP addresses of this case (never private, loopback or link-local ones) are sent, one per request over HTTPS, to the services you choose. Nothing else from the case is sent. The keys are stored encrypted for your Windows account (DPAPI), never inside a case or an export.
+        <b>Optional and off by default.</b> When you start a lookup, the <b>public</b> IP addresses of this case (never private, loopback or link-local ones) are sent, one per request over HTTPS, to the services you choose. Nothing else from the case is sent. The keys are stored {settings.storage}, never inside a case or an export.
       </div>
       <div class="keys">
         <div class="key">

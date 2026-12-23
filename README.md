@@ -43,6 +43,8 @@ threat-intel lookup; only public IP addresses are sent, and API keys are stored 
 * Build: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` → `dist\Hayabusa-GUI.exe`
   (portable toolchain: `scripts\env.ps1` uses `toolchain\` in the repository or `..\toolchain`: Rust GNU target,
   WinLibs MinGW, Node; `-SkipBundle` reuses the Hayabusa bundle)
+* Linux server: `docker compose up -d --build` runs it in a container (tested on Ubuntu Server 26.04 LTS), used from
+  your own browser through an SSH tunnel or HTTPS: [Docker guide](docs/docker.md)
 * Docs: [architecture](docs/architecture.md) · [user guide](docs/user-guide.md) ·
   [developer guide](docs/developer-guide.md) · [known limitations](docs/known-limitations.md) ·
   [test report](reports/TEST_REPORT.md) · [1.x test report](docs/test-report.md) ·

@@ -92,8 +92,8 @@ pub fn build_conns(c: &Connection) -> Result<usize> {
     // or re-imaged machine). The address belongs to the host with most records in that folder.
     let folder_ips: Vec<String> = c.prepare("SELECT DISTINCT ip FROM host_ips WHERE source = 'evidence folder name'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     for ip in folder_ips {
-        let pat = format!("%\\{ip}\\%");
-        let dom: Option<String> = c.query_row("SELECT host FROM files WHERE path LIKE ?1 AND host IS NOT NULL AND host <> 'UNKNOWN' GROUP BY host ORDER BY SUM(records) DESC LIMIT 1", params![pat], |r| r.get(0)).ok();
+        let (win, unix) = (format!("%\\{ip}\\%"), format!("%/{ip}/%"));
+        let dom: Option<String> = c.query_row("SELECT host FROM files WHERE (path LIKE ?1 OR path LIKE ?2) AND host IS NOT NULL AND host <> 'UNKNOWN' GROUP BY host ORDER BY SUM(records) DESC LIMIT 1", params![win, unix], |r| r.get(0)).ok();
         if let Some(d) = dom {
             c.execute("DELETE FROM host_ips WHERE source = 'evidence folder name' AND ip = ?1 AND host <> ?2", params![ip, d])?;
         }

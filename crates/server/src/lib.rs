@@ -1,13 +1,14 @@
 //! Web server of Hayabusa GUI: the whole UI runs in the analyst's browser and talks to this server.
 //!
 //! Security model (the data is often a client's evidence):
-//! * listens on 127.0.0.1 only, never on another interface;
+//! * listens on 127.0.0.1 only, never on another interface, unless a server installation asks for it
+//!   (`soc-server serve --bind`, used inside the container, whose port is published on the host's 127.0.0.1);
 //! * a random session token per start. The launcher opens the browser with a one-time launch code
 //!   (`/auth?code=`), exchanged for an HttpOnly, SameSite=Strict cookie and then useless; the page itself
 //!   receives the token in index.html and sends it in a header (`X-HG-Token`) with every API call. Other local
 //!   programs and other web sites have neither, and a cross-site page cannot add the header without a CORS
 //!   preflight, which this server never allows;
-//! * the Host header must be 127.0.0.1:<port> or localhost:<port> (DNS rebinding);
+//! * the Host header must be 127.0.0.1:<port>, localhost:<port> or the host of `--public-url` (DNS rebinding);
 //! * strict Content-Security-Policy, no third-party content: everything the UI needs is served from here;
 //! * downloads use single-use links that also require the session cookie; launch codes, tokens and query
 //!   parameters are never logged.
@@ -46,6 +47,51 @@ pub struct Options {
     pub idle_exit: Option<Duration>,
     /// secret of the single-instance hand-over (a second start asks this server to open the browser)
     pub control_secret: String,
+    /// the address browsers use when it is not http://127.0.0.1:<port> (a published container port, an HTTPS proxy)
+    pub public_url: Option<String>,
+    /// server installation: the command that prints a new sign-in link (there is no launcher to start again)
+    pub signin_command: Option<String>,
+}
+
+/// The addresses a browser may use to reach this server.
+#[derive(Debug, PartialEq)]
+struct Addresses {
+    /// start of every sign-in link, without a trailing slash
+    base: String,
+    hosts: Vec<String>,
+    origins: Vec<String>,
+    /// the cookie may only travel over HTTPS
+    secure: bool,
+}
+impl Addresses {
+    fn new(port: u16, public_url: Option<&str>) -> Result<Self> {
+        let mut hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let mut origins: Vec<String> = hosts.iter().map(|h| format!("http://{h}")).collect();
+        let Some(u) = public_url.map(str::trim).filter(|u| !u.is_empty()) else {
+            return Ok(Self { base: format!("http://127.0.0.1:{port}"), hosts, origins, secure: false });
+        };
+        let u = u.trim_end_matches('/').to_ascii_lowercase();
+        let (scheme, host) = u.split_once("://").filter(|(s, h)| matches!(*s, "http" | "https") && !h.is_empty() && !h.contains(['/', '?', '#', '@', ' ', ','])).ok_or_else(|| anyhow!("--public-url must look like https://host or http://host:port, without a path"))?;
+        // browsers leave the default port out of Host and Origin
+        let host = host.strip_suffix(if scheme == "https" { ":443" } else { ":80" }).unwrap_or(host);
+        let mut names = vec![host.to_string()];
+        // 127.0.0.1 and localhost are the same place (an SSH tunnel is opened with either)
+        for (a, b) in [("127.0.0.1", "localhost"), ("localhost", "127.0.0.1")] {
+            if host == a || host.starts_with(&format!("{a}:")) {
+                names.push(host.replacen(a, b, 1));
+            }
+        }
+        for n in names {
+            let o = format!("{scheme}://{n}");
+            if !hosts.contains(&n) {
+                hosts.push(n);
+            }
+            if !origins.contains(&o) {
+                origins.push(o);
+            }
+        }
+        Ok(Self { base: format!("{scheme}://{host}"), hosts, origins, secure: scheme == "https" })
+    }
 }
 
 /// Methods that only read. After any other successful call every window is told that data changed.
@@ -71,6 +117,8 @@ pub struct Server {
     last_client_change: Mutex<Instant>,
     shutdown: tokio::sync::watch::Sender<bool>,
     assets: Assets,
+    addr: Addresses,
+    signin_command: Option<String>,
     started: Instant,
     st: Arc<AppState>,
 }
@@ -138,7 +186,7 @@ impl Server {
         c.retain(|_, t| t.elapsed() < Duration::from_secs(120));
         c.insert(code.clone(), Instant::now());
         let next = if next.starts_with('/') && !next.starts_with("//") { next } else { "/" };
-        format!("http://127.0.0.1:{}/auth?code={code}&next={}", self.port, percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC))
+        format!("{}/auth?code={code}&next={}", self.addr.base, percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC))
     }
     pub fn clients(&self) -> usize {
         self.clients.load(Ordering::SeqCst)
@@ -153,12 +201,12 @@ impl Server {
     }
     fn host_ok(&self, h: &HeaderMap) -> bool {
         let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
-        host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port)
+        self.addr.hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
     }
     fn origin_ok(&self, h: &HeaderMap) -> bool {
         match h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
             None => true,
-            Some(o) => o == format!("http://127.0.0.1:{}", self.port) || o == format!("http://localhost:{}", self.port),
+            Some(o) => self.addr.origins.iter().any(|x| x == o),
         }
     }
     fn cookie_ok(&self, h: &HeaderMap) -> bool {
@@ -167,6 +215,18 @@ impl Server {
             let kv = kv.trim();
             kv.strip_prefix(&name).and_then(|r| r.strip_prefix('=')).map(|v| ct_eq(v.as_bytes(), self.token.as_bytes())).unwrap_or(false)
         })
+    }
+    /// The page of a browser that is not signed in: how to sign in depends on how the server was started.
+    fn locked_page(&self) -> String {
+        match &self.signin_command {
+            None => LOCKED_PAGE.to_string(),
+            Some(c) => {
+                let (head, rest) = LOCKED_PAGE.split_once("<p><b>Start").unwrap_or((LOCKED_PAGE, ""));
+                let tail = rest.split_once("</p>").map(|x| x.1).unwrap_or("");
+                let head = head.replace("only tabs opened by Hayabusa GUI itself can use it", "only browsers opened with a sign-in link can use it");
+                format!("{head}<p><b>Get a sign-in link</b> on the server, then open it in this browser (it works once, for two minutes):</p><p><code>{}</code></p>{tail}", soc_core::util::html_escape(c))
+            }
+        }
     }
     fn token_ok(&self, h: &HeaderMap) -> bool {
         h.get("x-hg-token").and_then(|v| v.to_str().ok()).map(|v| ct_eq(v.as_bytes(), self.token.as_bytes())).unwrap_or(false)
@@ -205,7 +265,7 @@ async fn index(State(sv): State<Arc<Server>>, headers: HeaderMap) -> Response<Bo
         return json_resp(StatusCode::MISDIRECTED_REQUEST, json!({"error": "wrong host"}));
     }
     if !sv.cookie_ok(&headers) {
-        let mut r = Response::new(Body::from(LOCKED_PAGE));
+        let mut r = Response::new(Body::from(sv.locked_page()));
         *r.status_mut() = StatusCode::UNAUTHORIZED;
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -277,7 +337,7 @@ async fn auth(State(sv): State<Arc<Server>>, Query(q): Query<HashMap<String, Str
             r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/"));
             return secure(r);
         }
-        let mut r = Response::new(Body::from(LOCKED_PAGE));
+        let mut r = Response::new(Body::from(sv.locked_page()));
         *r.status_mut() = StatusCode::UNAUTHORIZED;
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
         return secure(r);
@@ -286,7 +346,7 @@ async fn auth(State(sv): State<Arc<Server>>, Query(q): Query<HashMap<String, Str
     let mut r = Response::new(Body::empty());
     *r.status_mut() = StatusCode::SEE_OTHER;
     r.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&next).unwrap_or(HeaderValue::from_static("/")));
-    r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!("{}={}; HttpOnly; SameSite=Strict; Path=/", sv.cookie_name(), sv.token)).unwrap());
+    r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!("{}={}; HttpOnly; SameSite=Strict; Path=/{}", sv.cookie_name(), sv.token, if sv.addr.secure { "; Secure" } else { "" })).unwrap());
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     secure(r)
 }
@@ -490,9 +550,16 @@ pub async fn bind(port: u16) -> Result<tokio::net::TcpListener> {
     }
 }
 
+/// Bind a given address (a container's own network interface). The port is fixed here: whoever publishes it relies on
+/// it, so a taken port is an error instead of a fallback to another one.
+pub async fn bind_to(ip: std::net::IpAddr, port: u16) -> Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind((ip, port)).await.map_err(|e| anyhow!("cannot listen on {ip}:{port}: {e}"))
+}
+
 /// Serve until stopped ("Quit", the tray icon, idle exit). `ready` is called once listening.
 pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpListener, ready: impl FnOnce(Arc<Server>) + Send + 'static) -> Result<()> {
     let port = listener.local_addr()?.port();
+    let addr = Addresses::new(port, opts.public_url.as_deref())?;
     let (tx, mut rx) = tokio::sync::watch::channel(false);
     let sv = Arc::new(Server {
         port,
@@ -504,10 +571,12 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
         last_client_change: Mutex::new(Instant::now()),
         shutdown: tx,
         assets: opts.assets,
+        addr,
+        signin_command: opts.signin_command.clone(),
         started: Instant::now(),
         st: st.clone(),
     });
-    *st.server_info.write() = json!({"port": port, "url": format!("http://127.0.0.1:{port}/"), "started": soc_core::util::now_iso(), "pid": std::process::id()});
+    *st.server_info.write() = json!({"port": port, "url": format!("{}/", sv.addr.base), "signin_command": opts.signin_command, "started": soc_core::util::now_iso(), "pid": std::process::id()});
     {
         let sv2 = sv.clone();
         *st.quit.lock() = Some(Box::new(move || {
@@ -545,7 +614,7 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
         .fallback(fallback)
         .layer(axum::extract::DefaultBodyLimit::max(64 << 20))
         .with_state(sv.clone());
-    log::info!(target: "hayabusa_gui", "listening on 127.0.0.1:{port}");
+    log::info!(target: "hayabusa_gui", "listening on port {port}");
     ready(sv.clone());
     let mut stopped = sv.shutdown.subscribe();
     let server = axum::serve(listener, app)
@@ -569,18 +638,23 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
     Ok(())
 }
 
-/// Where settings and data live: HAYABUSA_GUI_HOME (portable / tests) or %APPDATA% / %LOCALAPPDATA%.
+/// Where settings and data live: HAYABUSA_GUI_HOME (portable / tests / container) or %APPDATA% / %LOCALAPPDATA%
+/// (Linux: ~/.config and ~/.local/share).
 pub fn settings_dir() -> PathBuf {
     if let Ok(h) = std::env::var("HAYABUSA_GUI_HOME") {
         return PathBuf::from(h).join("settings");
     }
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("soc-tool")
+    user_dir("APPDATA", "XDG_CONFIG_HOME", ".config").join("soc-tool")
 }
 pub fn data_dir() -> PathBuf {
     if let Ok(h) = std::env::var("HAYABUSA_GUI_HOME") {
         return PathBuf::from(h).join("data");
     }
-    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("soc-tool")
+    user_dir("LOCALAPPDATA", "XDG_DATA_HOME", ".local/share").join("soc-tool")
+}
+fn user_dir(windows: &str, xdg: &str, under_home: &str) -> PathBuf {
+    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) { set(windows) } else { set(xdg).or_else(|| set("HOME").map(|h| h.join(under_home))) }.unwrap_or_else(|| ".".into())
 }
 
 /// A minimal file logger (method names and timings only; never parameters, tokens or launch codes).
@@ -604,7 +678,7 @@ impl log::Log for FileLogger {
 }
 
 /// Folder and file names can name a client (case folders, evidence): a warning that quotes a path (`D:\cases\X\...`,
-/// `\\server\share\...`) is logged with `<path>` in its place.
+/// `\\server\share\...`, `/cases/X/...`) is logged with `<path>` in its place.
 pub fn redact_paths(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -612,7 +686,9 @@ pub fn redact_paths(s: &str) -> String {
     while i < b.len() {
         let drive = i + 2 < b.len() && b[i].is_ascii_alphabetic() && b[i + 1] == b':' && (b[i + 2] == b'\\' || b[i + 2] == b'/') && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
         let unc = i + 1 < b.len() && b[i] == b'\\' && b[i + 1] == b'\\';
-        if drive || unc {
+        // a Linux path: a slash that starts a word (not the one in "n/a" or "1/2")
+        let unix = b[i] == b'/' && i + 1 < b.len() && !b[i + 1].is_ascii_whitespace() && (i == 0 || matches!(b[i - 1], b' ' | b'"' | b'\'' | b'(' | b'=' | b'\t' | b'\n'));
+        if drive || unc || unix {
             out.push_str("<path>");
             // a path may contain spaces: it ends at a quote, a line break, ", ", ": ", " (" or " failed"
             while i < b.len() {
@@ -641,6 +717,28 @@ mod tests {
         assert_eq!(super::redact_paths(r"\\srv\share\a b.txt: gone"), "<path>: gone");
         assert_eq!(super::redact_paths("api discover.search ok 12 ms"), "api discover.search ok 12 ms");
         assert_eq!(super::redact_paths("ratio 3:4 kept"), "ratio 3:4 kept");
+        assert_eq!(super::redact_paths("journal compaction of /cases/Acme Corp.case/case.sqlite failed: busy"), "journal compaction of <path> failed: busy");
+        assert_eq!(super::redact_paths(r#"open "/evidence/Acme/x.evtx": denied"#), "open \"<path>\": denied");
+        assert_eq!(super::redact_paths("n/a, 1/2 done"), "n/a, 1/2 done");
+    }
+    #[test]
+    fn allowed_addresses() {
+        use super::Addresses;
+        let has = |a: &Addresses, h: &str| a.hosts.iter().any(|x| x == h);
+        let a = Addresses::new(8765, None).unwrap();
+        assert_eq!((a.base.as_str(), a.secure, a.hosts.len(), a.origins.len()), ("http://127.0.0.1:8765", false, 2, 2));
+        // another published port, reached through an SSH tunnel under either name
+        let a = Addresses::new(8765, Some("http://localhost:9000/")).unwrap();
+        assert_eq!(a.base, "http://localhost:9000");
+        assert!(has(&a, "localhost:9000") && has(&a, "127.0.0.1:9000") && a.origins.contains(&"http://127.0.0.1:9000".to_string()));
+        // behind an HTTPS proxy: the default port is not part of Host
+        let a = Addresses::new(8765, Some("https://Logs.Example.org:443")).unwrap();
+        assert_eq!(a.base, "https://logs.example.org");
+        assert!(a.secure && has(&a, "logs.example.org") && !has(&a, "example.org"));
+        assert!(!a.origins.contains(&"http://logs.example.org".to_string()));
+        for bad in ["logs.example.org", "ftp://x", "https://", "https://x/path", "https://user@x"] {
+            assert!(Addresses::new(1, Some(bad)).is_err(), "{bad}");
+        }
     }
 }
 pub fn init_logging(dir: &std::path::Path) {

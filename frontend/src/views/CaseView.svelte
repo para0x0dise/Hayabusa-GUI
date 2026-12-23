@@ -11,10 +11,19 @@
   let caseRoot = $state((() => { try { return localStorage.getItem('soc.caseRoot') ?? ''; } catch { return ''; } })());
   // characters Windows does not allow in a folder name become '-'; none at either end (no trailing dot or space)
   const folderName = $derived(newName.trim().replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').replace(/^[-. ]+|[-. ]+$/g, ''));
+  // the server's side of the paths: Linux (a server installation) or Windows
+  const windows = $derived((app.status?.platform?.os ?? 'windows') === 'windows');
+  const sep = $derived(app.status?.platform?.sep ?? '\\');
+  // a server installation says where its cases live; a location chosen before wins
+  $effect(() => {
+    const d = app.status?.platform?.cases_root;
+    if (d && !caseRoot && !rootTouched) caseRoot = d;
+  });
+  let rootTouched = $state(false);
   const newDir = $derived.by(() => {
     const root = caseRoot.trim();
     if (!root || !folderName) return '';
-    return (/[\\/]$/.test(root) ? root : root + '\\') + folderName + '.case';
+    return (/[\\/]$/.test(root) ? root : root + sep) + folderName + '.case';
   });
   // Storage advice: which drive the location is on (NVMe / SSD / hard disk / USB / network), its free space,
   // the faster drives of this computer and the size of the chosen evidence. Asked again shortly after changes.
@@ -46,9 +55,9 @@
     removable: 'Removable drives are slow for a case database and can be removed in the middle of an analysis.',
   };
   const driveName = (d: any) => `${d.root} ${d.label}${d.model ? ` (${d.model})` : ''}`;
-  const normPath = (p: string) => p.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const normPath = (p: string) => (windows ? p.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : p.trim().replace(/\/+$/, ''));
   /** The evidence folder that would contain the new case folder (Hayabusa would then read the case's own files). */
-  const evidenceAroundCase = $derived.by(() => (newDir ? inputs.find((i) => normPath(newDir).startsWith(normPath(i) + '\\')) : undefined));
+  const evidenceAroundCase = $derived.by(() => (newDir ? inputs.find((i) => normPath(newDir).startsWith(normPath(i) + sep)) : undefined));
   let inputs: string[] = $state([]);
   let iocFiles: string[] = $state([]);
   let ruleDirs: string[] = $state([]);
@@ -108,7 +117,7 @@
   let impReport: any[] = $state([]);
   async function importNew() {
     const safe = impName.trim().replace(/[<>:"/\\|?*]+/g, '_');
-    const dir = `${impParent.replace(/[\\/]+$/, '')}\\${safe}.case`;
+    const dir = `${impParent.replace(/[\\/]+$/, '')}${sep}${safe}.case`;
     try {
       await call('case.import', { dir, name: impName.trim(), files: $state.snapshot(impFiles) });
       impFiles = [];
@@ -247,11 +256,11 @@
                 Choose a folder on an <b>SSD or NVMe drive</b> if you can: analysis and every page are much faster than on a hard disk.
                 {#if fastDrives.length}Fast drives on this computer:
                   {#each fastDrives as d}<button class="chip drive" onclick={() => (caseRoot = d.root + 'Hayabusa-Cases')} title="Save cases in {d.root}Hayabusa-Cases">{driveName(d)} · {fmtBytes(d.free_bytes)} free</button>{/each}
-                {:else if storage}This computer has no SSD; a hard disk works, only slower.{/if}
+                {:else if storage?.drives?.length}This computer has no SSD; a hard disk works, only slower.{/if}
               </div>
             {/if}
             <div class="row nowrap">
-              <input class="grow" type="text" placeholder="Folder for case files, e.g. E:\cases (not the evidence folder)" bind:value={caseRoot} aria-label="Case location" />
+              <input class="grow" type="text" placeholder="Folder for case files, e.g. {windows ? 'E:\\cases' : '/cases'} (not the evidence folder)" bind:value={caseRoot} oninput={() => (rootTouched = true)} aria-label="Case location" />
               <PathPicker label="Browse…" compact directory onpick={(p) => (caseRoot = p[0])} help="Choose the folder in which the case folder is created. Not the folder with the .evtx files." />
             </div>
             {#if target}
@@ -360,7 +369,7 @@
       <div class="row">
         <PathPicker label="Add folder…" directory onpick={addInputs} help="Add a folder; all .evtx files in it and its subfolders are analysed" />
         <PathPicker label="Add .evtx files…" directory={false} multiple extensions={['evtx']} onpick={addInputs} help="Add individual .evtx files" />
-        <button class="btn" onclick={live} disabled={prog?.running} title="Export this computer's event logs with wevtutil into the case and analyse the copies. Needs administrator.">Collect live logs from this machine{st.elevated ? '' : ' (admin)'}</button>
+        {#if windows}<button class="btn" onclick={live} disabled={prog?.running} title="Export this computer's event logs with wevtutil into the case and analyse the copies. Needs administrator.">Collect live logs from this machine{st.elevated ? '' : ' (admin)'}</button>{/if}
       </div>
       {#if inputs.length}
         <ul class="mono small">{#each inputs as i, n}<li>{i} <button class="btn small ghost" aria-label="Remove {i}" onclick={() => inputs.splice(n, 1)}>✕</button></li>{/each}</ul>

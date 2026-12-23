@@ -1,0 +1,10 @@
+{
+	auto_https disable_redirects
+	# browsers send no server name when the address is an IP
+	default_sni {$HG_HOST}
+}
+https://{$HG_HOST} {
+	# a certificate of Caddy's own authority: browsers warn until you trust it (docs/docker.md)
+	tls internal
+	reverse_proxy hayabusa-gui:8765
+}

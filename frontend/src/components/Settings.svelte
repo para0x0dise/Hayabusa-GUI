@@ -63,12 +63,16 @@
     </section>
     <section>
       <h3>Local server</h3>
-      {#if info}<p class="small">Running at <span class="mono">{info.server?.url}</span> (127.0.0.1 only) · {info.subscribers} window(s) connected · settings in <span class="mono">{info.settings_dir}</span></p>{/if}
+      {#if info}<p class="small">Running at <span class="mono">{info.server?.url}</span>{info.server?.signin_command ? '' : ' (127.0.0.1 only)'} · {info.subscribers} window(s) connected · settings in <span class="mono">{info.settings_dir}</span></p>{/if}
+      {#if info?.server?.signin_command}
+      <p class="mut small">The address and port are part of the server's own configuration. A new sign-in link: <span class="mono">{info.server.signin_command}</span></p>
+      {:else}
       <p class="mut small">The port is chosen at random at each start unless you set a fixed one here (takes effect at the next start). A fixed port lets you bookmark the address; you still sign in by starting Hayabusa GUI.</p>
       <div class="row">
         <input type="number" min="1024" max="65535" placeholder="random" bind:value={port} style="width:110px" aria-label="Fixed port" />
         <button class="btn small" onclick={async () => { try { await call('app.set_port', { port: port ? Number(port) : 0 }); toast('Saved: used at the next start', 'ok'); } catch (e) { toast(String(e), 'error'); } }}>Save port</button>
       </div>
+      {/if}
     </section>
     <div class="row"><div class="spacer"></div><button class="btn" onclick={() => (app.settings = false)}>Close</button></div>
   </div>

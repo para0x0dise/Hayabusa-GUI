@@ -67,7 +67,14 @@ pub fn host_key(computer: &str) -> String {
     first.to_ascii_uppercase()
 }
 
+/// Normalise a path for comparisons (Hayabusa prints EvtxFile exactly as it found it). File names are
+/// case-sensitive here: `Security.evtx` and `security.evtx` are two different evidence files.
+#[cfg(not(windows))]
+pub fn norm_path(p: &Path) -> String {
+    p.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect::<PathBuf>().to_string_lossy().into_owned()
+}
 /// Normalise a Windows path for comparisons (Hayabusa prints EvtxFile exactly as it found it).
+#[cfg(windows)]
 pub fn norm_path(p: &Path) -> String {
     let s = p.to_string_lossy().replace('/', "\\");
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
@@ -163,6 +170,13 @@ mod tests {
     fn uid_roundtrip() {
         let u = make_uid(7, 123_456_789);
         assert_eq!(uid_parts(u), (7, 123_456_789));
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_paths_keep_their_case() {
+        assert_eq!(norm_path(Path::new("/evidence//PC1/./Security.evtx")), "/evidence/PC1/Security.evtx");
+        assert_eq!(norm_path(Path::new("./a/b.evtx")), "a/b.evtx");
+        assert_ne!(norm_path(Path::new("/e/A.evtx")), norm_path(Path::new("/e/a.evtx")));
     }
     #[test]
     fn hostkey() {

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Native pickers in Hayabusa GUI; a small server-side folder browser in browser mode.
   import { call } from '../lib/api';
-  import { toast } from '../lib/state.svelte';
+  import { app, toast } from '../lib/state.svelte';
   let {
     label,
     directory = true,
@@ -48,7 +48,7 @@
     <div class="modal" role="dialog" aria-label={label} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
       <h2>{label}</h2>
       <div class="row" style="margin:8px 0">
-        <span class="mono grow">{dir || 'Drives'}</span>
+        <span class="mono grow">{dir || (app.status?.platform?.os === 'linux' ? 'Folders on the server' : 'Drives')}</span>
         {#if listing.parent !== undefined && dir}<button class="btn small" onclick={() => list(listing.parent ?? '')}>Up</button>{/if}
         {#if directory && dir}<button class="btn small primary" onclick={() => choose(dir)}>Use this folder</button>{/if}
       </div>

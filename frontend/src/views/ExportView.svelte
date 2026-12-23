@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call } from '../lib/api';
+  import { call, download } from '../lib/api';
   import { app, toast, prefs, shared } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtBytes } from '../lib/format';
 
@@ -12,20 +12,24 @@
   let iocText = $state('');
   let preview: any = $state(null);
 
-  const FORMATS = [
+  /** server installation: reports are written on the server, so the browser fetches a copy */
+  const remote = $derived(!!app.status?.server?.signin_command);
+  const windows = $derived((app.status?.platform?.os ?? 'windows') === 'windows');
+  const FORMATS = $derived([
     { id: 'html', label: 'HTML report', help: 'One self-contained, read-only file. Opens in any browser, no install.' },
-    { id: 'pdf', label: 'PDF', help: 'The HTML report printed to PDF with Microsoft Edge (installed with Windows).' },
+    { id: 'pdf', label: 'PDF', help: `The HTML report printed to PDF with ${windows ? 'Microsoft Edge (installed with Windows)' : 'Chromium'}.` },
     { id: 'docx', label: 'Word (DOCX)', help: 'Narrative, links, detections and provenance as a Word document.' },
     { id: 'csv', label: 'CSV timeline', help: 'Every detection; each row carries the Hayabusa version, rules commit and input file SHA-256.' },
     { id: 'json', label: 'JSON timeline', help: 'Detections, analyst-view links (and optionally raw events) with a provenance object.' },
     { id: 'ioc', label: 'IOC list', help: 'IPs and hashes of entities and processes tagged suspicious (or the list typed below).' },
     { id: 'sigma', label: 'Sigma rules from findings', help: 'IOC list converted to Sigma rules that Hayabusa can run.' },
-  ];
+  ]);
   async function run(fmt: string) {
     busy = fmt;
     try {
       const r: any = await call('export', { format: fmt, from_ts: useRange ? shared.range.from : null, to_ts: useRange ? shared.range.to : null, min_level: fmt === 'csv' || fmt === 'json' ? 0 : minLevel, include_events: includeEvents, title, iocs: fmt === 'ioc' || fmt === 'sigma' ? iocText : '' });
       results = [{ ...r, at: new Date().toISOString() }, ...results];
+      if (remote && r.download) download(r.download);
       toast(`Exported ${fmt.toUpperCase()}: ${r.path}`, 'ok');
     } catch (e) {
       toast(String(e), 'error');
@@ -63,7 +67,7 @@
         <button class="btn fmt" disabled={!!busy} onclick={() => run(f.id)} title={f.help}><b>{busy === f.id ? 'Exporting…' : f.label}</b><span class="mut small">{f.help}</span></button>
       {/each}
     </div>
-    <p class="mut small">Every export records the Hayabusa version and executable hash, the rules commit and rule-set hash, and the SHA-256 of every input file. Files are written to the case's <span class="mono">exports</span> folder.</p>
+    <p class="mut small">Every export records the Hayabusa version and executable hash, the rules commit and rule-set hash, and the SHA-256 of every input file. Files are written to the case's <span class="mono">exports</span> folder{remote ? ' on the server and downloaded by this browser' : ''}.</p>
   </div>
 
   {#if results.length}

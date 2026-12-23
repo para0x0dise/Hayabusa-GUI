@@ -308,6 +308,8 @@ fn run() -> Result<()> {
         assets: soc_server::Assets::Embedded(ASSETS),
         idle_exit: if args.idle_exit_min > 0 { Some(Duration::from_secs(args.idle_exit_min * 60)) } else { None },
         control_secret: control.clone(),
+        public_url: None,
+        signin_command: None,
     };
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Arc<soc_server::Server>>();
     let st2 = st.clone();

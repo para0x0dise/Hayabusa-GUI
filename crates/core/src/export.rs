@@ -291,7 +291,25 @@ pub fn html_report(case: &Case, req: &ExportRequest) -> Result<String> {
     Ok(h)
 }
 
-fn find_edge() -> Option<PathBuf> {
+/// Any Chromium-based browser prints the report: HAYABUSA_GUI_CHROMIUM, or the first one on the PATH.
+#[cfg(not(windows))]
+fn find_browser() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("HAYABUSA_GUI_CHROMIUM").map(PathBuf::from) {
+        return p.is_file().then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable"]
+        .iter()
+        .flat_map(|n| std::env::split_paths(&path).map(move |d| d.join(n)))
+        .find(|p| p.is_file())
+}
+#[cfg(windows)]
+const PDF_BROWSER: &str = "Microsoft Edge (msedge.exe)";
+#[cfg(not(windows))]
+const PDF_BROWSER: &str = "Chromium";
+
+#[cfg(windows)]
+fn find_browser() -> Option<PathBuf> {
     for base in [std::env::var("ProgramFiles(x86)").ok(), std::env::var("ProgramFiles").ok(), std::env::var("LOCALAPPDATA").ok()].into_iter().flatten() {
         let p = Path::new(&base).join("Microsoft\\Edge\\Application\\msedge.exe");
         if p.exists() {
@@ -302,22 +320,23 @@ fn find_edge() -> Option<PathBuf> {
 }
 
 pub fn print_pdf(html: &Path, pdf: &Path) -> Result<()> {
-    let edge = find_edge().context("PDF export needs Microsoft Edge (msedge.exe), which was not found. Export HTML and print it to PDF instead.")?;
+    let browser = find_browser().with_context(|| format!("PDF export needs {PDF_BROWSER}, which was not found. Export HTML and print it to PDF instead."))?;
     let profile = std::env::temp_dir().join(format!("soc-tool-pdf-{}", std::process::id()));
-    let url = format!("file:///{}", html.to_string_lossy().replace('\\', "/"));
-    let mut cmd = std::process::Command::new(edge);
+    let url = if cfg!(windows) { format!("file:///{}", html.to_string_lossy().replace('\\', "/")) } else { format!("file://{}", html.to_string_lossy()) };
+    let mut cmd = std::process::Command::new(browser);
     cmd.args([
         "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--no-pdf-header-footer",
         &format!("--user-data-dir={}", profile.display()), &format!("--print-to-pdf={}", pdf.display()), &url,
     ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+    // Docker's default profile does not let Chromium build its own sandbox: the container is the sandbox there.
+    // The page is this tool's own report, in which every value from the evidence is escaped.
+    if std::env::var("HAYABUSA_GUI_CONTAINER").is_ok_and(|v| v == "1") {
+        cmd.args(["--no-sandbox", "--disable-dev-shm-usage"]);
     }
+    crate::util::no_window(&mut cmd);
     let _ = std::fs::remove_file(pdf);
     let st = cmd.status()?;
-    // msedge.exe hands the work to child processes and can exit before the PDF is written:
+    // the browser hands the work to child processes and can exit before the PDF is written:
     // wait until the file exists and its size has stopped changing (max 120 s).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let mut last = 0u64;
@@ -337,7 +356,7 @@ pub fn print_pdf(html: &Path, pdf: &Path) -> Result<()> {
     }
     let _ = std::fs::remove_dir_all(&profile);
     if std::fs::metadata(pdf).map(|m| m.len()).unwrap_or(0) == 0 {
-        bail!("Edge could not print the report to PDF (exit {:?}, no file after 120 s)", st.code());
+        bail!("{PDF_BROWSER} could not print the report to PDF (exit {:?}, no file after 120 s)", st.code());
     }
     Ok(())
 }

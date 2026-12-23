@@ -134,7 +134,7 @@
     </section>
 
     <section>
-      <b>Community Sigma packs</b> <span class="mut small">(bundled under {info?.rules_root ?? 'rules'}\packs; rules that duplicate a built-in rule are skipped)</span>
+      <b>Community Sigma packs</b> <span class="mut small">(bundled under {info?.rules_root ?? 'rules'}{app.status?.platform?.sep ?? '\\'}packs; rules that duplicate a built-in rule are skipped)</span>
       {#each info?.packs ?? [] as pk (pk.path)}
         <label class="pack">
           <input type="checkbox" value={pk.path} bind:group={packs} />

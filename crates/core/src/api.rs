@@ -58,6 +58,19 @@ pub fn find_rules_root() -> PathBuf {
     exe.join("rules")
 }
 
+/// How a case folder is written in the recent list. On Windows D:/x and D:\\x are the same folder.
+fn case_path(dir: &str) -> String {
+    if cfg!(windows) { dir.replace('/', "\\") } else { dir.to_string() }
+}
+/// What makes two case folders the same one (Windows ignores case, Linux does not).
+fn case_key(dir: &str) -> String {
+    if cfg!(windows) { dir.to_ascii_lowercase() } else { dir.to_string() }
+}
+/// Folders offered first by the folder browser of a server installation (HAYABUSA_GUI_ROOTS=/evidence:/cases).
+fn browse_roots() -> Vec<PathBuf> {
+    std::env::var_os("HAYABUSA_GUI_ROOTS").map(|v| std::env::split_paths(&v).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
 impl AppState {
     pub fn new(dist_dir: Option<PathBuf>, settings_dir: PathBuf, mode: &str) -> Self {
         let (dist, err) = match dist_dir.map(|d| HayabusaDist::open(&d)) {
@@ -89,14 +102,14 @@ impl AppState {
         let v: Vec<String> = std::fs::read(self.recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         v.into_iter()
-            .map(|d| d.replace('/', "\\"))
-            .filter(|d| std::path::Path::new(d).join("case.json").exists() && seen.insert(d.to_ascii_lowercase()))
+            .map(|d| case_path(&d))
+            .filter(|d| std::path::Path::new(d).join("case.json").exists() && seen.insert(case_key(d)))
             .collect()
     }
     fn remember(&self, dir: &str) {
-        let dir = dir.replace('/', "\\");
+        let dir = case_path(dir);
         let mut v = self.recent();
-        v.retain(|x| !x.eq_ignore_ascii_case(&dir));
+        v.retain(|x| case_key(x) != case_key(&dir));
         v.insert(0, dir);
         v.truncate(12);
         let _ = std::fs::write(self.recent_path(), serde_json::to_vec_pretty(&v).unwrap_or_default());
@@ -139,6 +152,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 "intel": intel,
                 "discover": case.as_ref().map(|c| json!({"ready": c.discover.read().is_some(), "state": &*c.discover_state.lock()})),
                 "server": st.server_info.read().clone(),
+                "platform": {"os": std::env::consts::OS, "sep": std::path::MAIN_SEPARATOR_STR, "cases_root": std::env::var("HAYABUSA_GUI_CASES").ok()},
             }))
         }
         "progress" => Ok(json!(st.progress.lock().clone())),
@@ -210,6 +224,9 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             ensure_idle(st)?;
             let c = st.case()?;
             let dist = st.dist.read().clone().ok_or_else(|| anyhow!("Hayabusa is not available"))?;
+            if !cfg!(windows) {
+                bail!("Live collection exports the event logs of the Windows computer Hayabusa GUI runs on; it is not available on Linux. Copy the .evtx files here and add them as evidence.");
+            }
             if !crate::live::is_elevated() {
                 bail!("needs_admin: restart Hayabusa GUI as administrator to collect live logs (the Security log is admin-only)");
             }
@@ -542,7 +559,15 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             // Minimal folder browser for the browser-mode UI (the desktop app uses native dialogs).
             let dir = params.get("dir").and_then(Value::as_str).unwrap_or("");
             if dir.is_empty() {
-                let drives: Vec<Value> = (b'C'..=b'Z').map(|c| format!("{}:\\", c as char)).filter(|d| std::path::Path::new(d).exists()).map(|d| json!({"name": d, "path": d, "dir": true})).collect();
+                let drives: Vec<Value> = if cfg!(windows) {
+                    (b'C'..=b'Z').map(|c| format!("{}:\\", c as char)).filter(|d| std::path::Path::new(d).exists()).map(|d| json!({"name": d, "path": d, "dir": true})).collect()
+                } else {
+                    let mut roots = browse_roots();
+                    if roots.is_empty() {
+                        roots.push(PathBuf::from("/"));
+                    }
+                    roots.iter().map(|d| json!({"name": d.to_string_lossy(), "path": d.to_string_lossy(), "dir": true})).collect()
+                };
                 return Ok(json!({"dir": "", "entries": drives}));
             }
             let mut entries = Vec::new();
@@ -576,8 +601,9 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             if let (Some(off), Some(len), Some(p)) = (row["raw_off"].as_u64(), row["raw_len"].as_u64(), run.as_ref().and_then(|r| r["output_path"].as_str())) {
                 let mut pb = PathBuf::from(p);
                 if !pb.exists() {
-                    // the case folder was moved or copied: the run's file is in its own hayabusa folder
-                    if let Some(name) = pb.file_name() {
+                    // the case folder was moved or copied (perhaps from Windows to Linux, so the stored path may use
+                    // the other separator): the run's file is in its own hayabusa folder
+                    if let Some(name) = p.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()) {
                         pb = c.dir.join("hayabusa").join(name);
                     }
                 }

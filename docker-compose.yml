@@ -1,0 +1,25 @@
+# Hayabusa GUI on a Linux server. Settings: .env (copy .env.example). Guide: docs/docker.md
+services:
+  hayabusa-gui:
+    build: .
+    image: hayabusa-gui:2.1.0
+    user: "${HG_UID:-1000}:${HG_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # Only this server itself can reach the port: use an SSH tunnel, or docker-compose.https.yml for the network.
+    ports:
+      - "127.0.0.1:${HG_PORT:-8765}:8765"
+    environment:
+      HAYABUSA_GUI_PUBLIC_URL: ${HG_PUBLIC_URL:-http://localhost:${HG_PORT:-8765}}
+    volumes:
+      - ${HG_EVIDENCE:-./hayabusa-data/evidence}:/evidence:ro
+      - ${HG_CASES:-./hayabusa-data/cases}:/cases
+      - ${HG_SETTINGS:-./hayabusa-data/settings}:/data
+      - ${HG_RULES:-./hayabusa-data/rules}:/rules/custom:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
